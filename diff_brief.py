@@ -81,40 +81,54 @@ def intent_words(intent: str) -> set[str]:
     return {word for word in words if word not in stop and len(word) >= 2}
 
 
-def looks_unasked(path: str, hunk: dict, words: set[str]) -> str:
+def code_lines(lines: list[str]) -> list[str]:
+    kept = []
+    for line in lines:
+        stripped = line.strip()
+        if not stripped or stripped.startswith(("#", "//", "/*", "*", "--")):
+            continue
+        kept.append(stripped)
+    return kept
+
+
+def looks_unasked(path: str, hunk: dict, words: set[str], added: str) -> str:
     if not words:
         return ""
-    blob = " ".join([path, hunk["title"], *hunk["plus"], *hunk["minus"]]).lower()
-    if any(word in blob for word in words):
+    plus = hunk["plus"]
+    minus = hunk["minus"]
+    new_file = added == "-" or hunk["old_start"] == 0
+    body = code_lines(plus + minus)
+    blob = " ".join([path, hunk["title"], *body]).lower()
+    if body and any(word in blob for word in words):
         return ""
+    if not body and (plus or minus):
+        return "只动了注释或空行"
     if path.endswith(("package-lock.json", "pnpm-lock.yaml", "yarn.lock")):
         return "锁文件，通常是顺手改的"
     if "/test" in f"/{path}" or path.endswith("_test.py") or ".test." in path or ".spec." in path:
         return "测试文件，你的要求里没提到测试"
     if path.endswith((".md", ".markdown")):
         return "文档，你的要求里没提到文档"
+    if new_file:
+        return "新文件，文件名对不上你的要求"
     return "这段看不出和你的要求有关"
 
 
 def rollback(repo: Path, staged: bool, names: list[str]) -> list[str]:
     if not names:
-        return ["没有文件要退。"]
+        return ["没有需要单独退回的文件。整次提交要退的话，看下面。"] if not staged else ["没有文件要退。"]
     quoted = " ".join(f'"{name}"' for name in names)
     if staged:
         return [
-            "还没提交。先看清再决定。",
+            "下面只退被标出来的文件。",
             f"git restore --staged --worktree -- {quoted}",
             "这条会丢掉这些文件上还没提交的改动。",
         ]
-    head = run_git(repo, ["rev-parse", "--short", "HEAD"]).strip()
     parent = run_git(repo, ["rev-parse", "--short", "HEAD~1"]).strip()
     return [
-        f"最近一次提交是 {head}。",
-        "还没推到远端的话：",
-        "git reset --soft HEAD~1",
-        "已经推上去的话不要 reset，另开一笔反向提交：",
-        f"git revert {head} --no-edit",
-        f"只退某些文件、保留提交记录：git checkout {parent} -- {quoted}",
+        "下面只退被标出来的文件，别的改动留着。",
+        f"git checkout {parent} -- {quoted}",
+        "然后重新提交这一笔。",
     ]
 
 
@@ -144,14 +158,17 @@ def brief(repo: Path, staged: bool, intent: str) -> str:
     suspicious = []
     for added, deleted, path in stats:
         file_hunks = hunks.get(path, [])
-        notes = []
         for hunk in file_hunks:
-            reason = looks_unasked(path, hunk, words) if intent else ""
+            reason = looks_unasked(path, hunk, words, added) if intent else ""
             if reason:
-                place = hunk["title"] or f"第 {hunk['new_start']} 行附近"
-                notes.append(place)
+                if hunk["old_start"] == 0 or added == "-":
+                    place = "新文件"
+                else:
+                    place = hunk["title"] or f"第 {hunk['new_start']} 行附近"
                 suspicious.append((path, place, reason))
         suffix = f"（{len(file_hunks)} 处）" if file_hunks else ""
+        if added == "-" and deleted == "-":
+            suffix = "（重命名或模式变化）"
         lines.append(f"- `{path}`  +{added}  -{deleted}{suffix}")
     lines.append("")
     lines.append("## 不像你要求的")
@@ -167,7 +184,18 @@ def brief(repo: Path, staged: bool, intent: str) -> str:
     lines.append("")
     lines.append("## 怎么退")
     lines.append("")
-    for step in rollback(repo, staged, [path for _, _, path in stats]):
+    flagged = list(dict.fromkeys(path for path, _, _ in suspicious))
+    if staged:
+        head_hint = []
+    else:
+        head = run_git(repo, ["rev-parse", "--short", "HEAD"]).strip()
+        head_hint = [
+            f"最近一次提交是 {head}。",
+            "整笔还没推的话：git reset --soft HEAD~1",
+            "已经推了就不要 reset，用 git revert，再按上面标出的文件决定留什么。",
+            "",
+        ]
+    for step in [*head_hint, *rollback(repo, staged, flagged)]:
         lines.append(step)
     lines.append("")
     lines.append("只看改动范围，不判断代码对不对。")

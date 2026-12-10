@@ -91,7 +91,9 @@ def code_lines(lines: list[str]) -> list[str]:
     kept = []
     for line in lines:
         stripped = line.strip()
-        if not stripped or stripped.startswith(("#", "//", "/*", "*", "--")):
+        if stripped.startswith(("//", "/*", "*", "--")):
+            continue
+        if stripped.startswith("#") and not stripped.startswith("#!"):
             continue
         kept.append(stripped)
     return kept
@@ -239,6 +241,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("repo", type=Path, nargs="?", default=Path("."))
     parser.add_argument("--staged", action="store_true", help="看暂存区，不看最近一次提交")
     parser.add_argument("--intent", default="", help="你让 AI 做的那句话")
+    parser.add_argument("--check", action="store_true", help="有跑题改动时用退出码 1，方便提交前拦住")
     args = parser.parse_args(argv)
     repo = args.repo.expanduser().resolve()
     if not (repo / ".git").exists():
@@ -251,6 +254,8 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     sys.stdout.reconfigure(encoding="utf-8")
     print(text, end="")
+    if args.check and "## 不像你要求的" in text and "- `" in text.split("## 不像你要求的", 1)[1]:
+        return 1
     return 0
 
 

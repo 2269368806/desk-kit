@@ -15,7 +15,7 @@ HUNK_RE = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@ ?(.*)$")
 
 def run_git(repo: Path, args: list[str]) -> str:
     result = subprocess.run(
-        ["git", *args],
+        ["git", "-c", "core.quotepath=false", *args],
         cwd=repo,
         capture_output=True,
         text=True,
@@ -27,14 +27,20 @@ def run_git(repo: Path, args: list[str]) -> str:
     return result.stdout
 
 
-def parse_numstat(text: str) -> list[tuple[str, str, str]]:
+def parse_numstat(text: str) -> list[tuple[str, str, str, str]]:
     rows = []
     for line in text.splitlines():
         parts = line.split("\t")
-        if len(parts) != 3:
+        if len(parts) < 3:
             continue
-        added, deleted, path = parts
-        rows.append((added, deleted, path.replace("\\", "/")))
+        added, deleted = parts[0], parts[1]
+        if len(parts) >= 4:
+            old = parts[2].replace("\\", "/")
+            path = parts[-1].replace("\\", "/")
+        else:
+            old = ""
+            path = parts[2].replace("\\", "/")
+        rows.append((added, deleted, path, old))
     return rows
 
 
@@ -97,11 +103,11 @@ def looks_unasked(path: str, hunk: dict, words: set[str], added: str) -> str:
     plus = hunk["plus"]
     minus = hunk["minus"]
     new_file = added == "-" or hunk["old_start"] == 0
-    body = code_lines(plus + minus)
-    blob = " ".join([path, hunk["title"], *body]).lower()
-    if body and any(word in blob for word in words):
+    changed = code_lines(plus) or code_lines(minus)
+    blob = " ".join([path, hunk["title"], *changed]).lower()
+    if changed and any(word in blob for word in words):
         return ""
-    if not body and (plus or minus):
+    if not changed and (plus or minus):
         return "只动了注释或空行"
     if path.endswith(("package-lock.json", "pnpm-lock.yaml", "yarn.lock")):
         return "锁文件，通常是顺手改的"
@@ -114,14 +120,16 @@ def looks_unasked(path: str, hunk: dict, words: set[str], added: str) -> str:
     return "这段看不出和你的要求有关"
 
 
-def rollback(repo: Path, staged: bool, names: list[str]) -> list[str]:
+def rollback(repo: Path, staged: bool, names: list[str], label: str) -> list[str]:
     if not names:
-        return ["没有需要单独退回的文件。整次提交要退的话，看下面。"] if not staged else ["没有文件要退。"]
+        if label == "最近一次提交":
+            return ["没有需要单独退回的文件。整笔要退的话，用上面的 reset 或 revert。"]
+        return ["没有需要单独退回的文件。"]
     quoted = " ".join(f'"{name}"' for name in names)
-    if staged:
+    if label != "最近一次提交":
         return [
             "下面只退被标出来的文件。",
-            f"git restore --staged --worktree -- {quoted}",
+            f"git restore --staged --worktree -- {quoted}" if staged else f"git checkout -- {quoted}",
             "这条会丢掉这些文件上还没提交的改动。",
         ]
     parent = run_git(repo, ["rev-parse", "--short", "HEAD~1"]).strip()
@@ -132,15 +140,20 @@ def rollback(repo: Path, staged: bool, names: list[str]) -> list[str]:
     ]
 
 
-def brief(repo: Path, staged: bool, intent: str) -> str:
-    stat_args = ["diff", "--numstat"]
-    patch_args = ["diff", "--unified=3", "--no-color"]
+def diff_range(repo: Path, staged: bool) -> tuple[list[str], str]:
     if staged:
-        stat_args.append("--cached")
-        patch_args.append("--cached")
-    else:
-        stat_args.append("HEAD~1..HEAD")
-        patch_args.append("HEAD~1..HEAD")
+        return ["--cached"], "暂存区"
+    status = run_git(repo, ["status", "--porcelain"])
+    if status.strip():
+        return ["HEAD"], "还没提交的工作区"
+    run_git(repo, ["rev-parse", "--verify", "HEAD~1"])
+    return ["HEAD~1..HEAD"], "最近一次提交"
+
+
+def brief(repo: Path, staged: bool, intent: str) -> str:
+    extra, label = diff_range(repo, staged)
+    stat_args = ["diff", "--numstat", "-M", "--find-renames", *extra]
+    patch_args = ["diff", "--unified=3", "--no-color", "-M", *extra]
     stats = parse_numstat(run_git(repo, stat_args))
     hunks = parse_patch(run_git(repo, patch_args))
     words = intent_words(intent)
@@ -151,24 +164,41 @@ def brief(repo: Path, staged: bool, intent: str) -> str:
     if not stats:
         lines.append("没有改动。")
         return "\n".join(lines) + "\n"
-    lines.append(f"{'暂存区' if staged else '最近一次提交'}里有 {len(stats)} 个文件。")
+    lines.append(f"{label}里有 {len(stats)} 个文件。")
     lines.append("")
     lines.append("## 改了哪些")
     lines.append("")
     suspicious = []
-    for added, deleted, path in stats:
+    for added, deleted, path, old in stats:
         file_hunks = hunks.get(path, [])
+        matched = 0
+        flagged_here = 0
+        if old and intent and not any(word in f"{old} {path}".lower() for word in words):
+            suspicious.append((path, f"从 {old} 改名而来", "新名字对不上你的要求"))
+            flagged_here += 1
         for hunk in file_hunks:
             reason = looks_unasked(path, hunk, words, added) if intent else ""
             if reason:
-                if hunk["old_start"] == 0 or added == "-":
+                flagged_here += 1
+                if old:
+                    place = f"从 {old} 改名而来"
+                elif hunk["old_start"] == 0:
                     place = "新文件"
                 else:
                     place = hunk["title"] or f"第 {hunk['new_start']} 行附近"
                 suspicious.append((path, place, reason))
-        suffix = f"（{len(file_hunks)} 处）" if file_hunks else ""
-        if added == "-" and deleted == "-":
-            suffix = "（重命名或模式变化）"
+            elif intent:
+                matched += 1
+        if " => " in path:
+            old, path = [part.strip().strip('"') for part in path.split(" => ", 1)]
+        if old:
+            suffix = f"（从 {old} 改名）"
+        elif added == "-" and deleted == "-":
+            suffix = "（模式变化）"
+        else:
+            suffix = f"（{len(file_hunks)} 处）" if file_hunks else ""
+        if intent and matched and flagged_here:
+            suffix += "，同一文件里还有对得上的改动"
         lines.append(f"- `{path}`  +{added}  -{deleted}{suffix}")
     lines.append("")
     lines.append("## 不像你要求的")
@@ -185,8 +215,10 @@ def brief(repo: Path, staged: bool, intent: str) -> str:
     lines.append("## 怎么退")
     lines.append("")
     flagged = list(dict.fromkeys(path for path, _, _ in suspicious))
-    if staged:
+    if label != "最近一次提交":
         head_hint = []
+        if label == "还没提交的工作区":
+            head_hint = ["这些改动还没提交。退回会直接丢掉标出的文件上的修改。", ""]
     else:
         head = run_git(repo, ["rev-parse", "--short", "HEAD"]).strip()
         head_hint = [
@@ -195,7 +227,7 @@ def brief(repo: Path, staged: bool, intent: str) -> str:
             "已经推了就不要 reset，用 git revert，再按上面标出的文件决定留什么。",
             "",
         ]
-    for step in [*head_hint, *rollback(repo, staged, flagged)]:
+    for step in [*head_hint, *rollback(repo, staged, flagged, label)]:
         lines.append(step)
     lines.append("")
     lines.append("只看改动范围，不判断代码对不对。")

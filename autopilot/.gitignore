@@ -1,0 +1,6 @@
+﻿__pycache__/
+state.json
+_state*.json
+logs/
+_commit_msg.tmp
+_msg.txt

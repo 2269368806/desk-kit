@@ -30,6 +30,53 @@ CST = timezone(timedelta(hours=8))
 PUSH_ATTEMPTS = 3
 PUSH_RETRY_WAIT = 20
 
+# 本机系统代理。gh 会自己读系统代理，git 不会 ——
+# 实测：代理开着（127.0.0.1:7890）、HTTP_PROXY 环境变量为空时，
+# git push 全部 443 超时，而 gh api 一切正常。
+# 这里主动探测一次，探到就临时挂到 git 上（用 -c，不动全局配置）。
+PROXY_CANDIDATES = ["http://127.0.0.1:7890", "http://127.0.0.1:7891",
+                    "http://127.0.0.1:10809", "http://127.0.0.1:8080"]
+
+
+def detect_proxy() -> str:
+    """找一个活着的本地代理端口。找不到返回空串。"""
+    import socket
+
+    for url in PROXY_CANDIDATES:
+        host, _, port = url.removeprefix("http://").partition(":")
+        try:
+            with socket.create_connection((host, int(port)), timeout=1):
+                return url
+        except (OSError, ValueError):
+            continue
+    return ""
+
+
+def git_push(remote: str = "origin") -> tuple[int, str]:
+    """推送。自动处理代理与网络重试。"""
+    proxy = detect_proxy()
+    base = ["git"]
+    if proxy:
+        base += ["-c", f"http.proxy={proxy}", "-c", f"https.proxy={proxy}"]
+        log(f"检测到代理 {proxy}，本次推送挂上", stage="push")
+
+    last = ""
+    for attempt in range(1, PUSH_ATTEMPTS + 1):
+        code, out = run([*base, "push", remote, "HEAD"], cwd=REPO, timeout=180)
+        if code == 0:
+            log(f"已推送（第 {attempt} 次尝试）", stage="push")
+            return 0, out
+        last = out[-300:]
+        networky = ("Could not connect" in out or "timed out" in out
+                    or "unable to access" in out or "hung up" in out)
+        if networky and attempt < PUSH_ATTEMPTS:
+            log(f"推送失败（第 {attempt}/{PUSH_ATTEMPTS} 次，网络问题），"
+                f"{PUSH_RETRY_WAIT} 秒后重试", stage="push")
+            time.sleep(PUSH_RETRY_WAIT)
+            continue
+        break
+    return 1, last
+
 
 def now() -> str:
     return datetime.now(CST).strftime("%Y-%m-%d %H:%M:%S")
@@ -217,23 +264,10 @@ def commit_and_push(task: object, result: object) -> tuple[bool, str]:
             return False, f"git commit 失败：{out[-200:]}"
         log(f"已提交：{out.splitlines()[0] if out else 'ok'}", stage="push")
 
-        # 推送会因网络抖动失败（实测连续两轮都是 443 连接超时）。
-        # 这种情况不该把已经做好的改动丢掉 —— 重试几次再判失败。
-        last = ""
-        for attempt in range(1, PUSH_ATTEMPTS + 1):
-            code, out = run(["git", "push", "origin", "HEAD"], cwd=REPO, timeout=180)
-            if code == 0:
-                log(f"已推送（第 {attempt} 次尝试）", stage="push")
-                return True, "已提交并推送"
-            last = out[-300:]
-            if "Could not connect" in out or "timed out" in out or "unable to access" in out:
-                log(f"推送失败（第 {attempt}/{PUSH_ATTEMPTS} 次，网络问题），"
-                    f"{PUSH_RETRY_WAIT} 秒后重试", stage="push")
-                time.sleep(PUSH_RETRY_WAIT)
-                continue
-            break  # 不是网络问题，重试也没用
-
-        return False, f"git push 失败：{last}"
+        code, out = git_push()
+        if code == 0:
+            return True, "已提交并推送"
+        return False, f"git push 失败：{out}"
     finally:
         msg_file.unlink(missing_ok=True)
 

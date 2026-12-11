@@ -75,6 +75,9 @@ filterwarnings = ["error::DeprecationWarning:desk_kit.*"]
 [tool.coverage.run]
 source = ["desk_kit"]
 branch = true
+# __main__.py 全部是 `if __name__ == "__main__": raise SystemExit(main())`，
+# 这行只在直接执行时跑到，测试里 import 不到，统计它只会制造假缺口。
+omit = ["desk_kit/__main__.py"]
 
 [tool.coverage.report]
 exclude_lines = [

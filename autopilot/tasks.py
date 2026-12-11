@@ -275,7 +275,9 @@ def collect(repo: Path) -> list[Task]:
 
 
 def main() -> int:
-    repo = Path(__file__).resolve().parent.parent / "main-repo"
+    from paths import find_repo
+
+    repo = find_repo()
     tasks = collect(repo)
     if not tasks:
         print("池子是空的。")

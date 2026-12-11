@@ -23,7 +23,12 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 STATE_FILE = ROOT / "state.json"
 LOG_DIR = ROOT / "logs"
-REPO = ROOT.parent / "main-repo"
+
+# 定位仓库的逻辑只在 paths.py 里写一次。
+# 之前这里和 tasks.py 各写一份，两处都因为假设了 autopilot 的摆放位置而出错。
+from paths import find_repo  # noqa: E402
+
+REPO = find_repo(ROOT)
 CST = timezone(timedelta(hours=8))
 
 # 推送重试：网络抖动不该让已经做好的工作白费

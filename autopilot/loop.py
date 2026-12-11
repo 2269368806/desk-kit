@@ -116,6 +116,9 @@ def run(cmd: list[str], *, cwd: Path | None = None, timeout: int = 600) -> tuple
         result = subprocess.run(
             cmd, cwd=str(cwd or REPO), capture_output=True, text=True,
             encoding="utf-8", errors="replace", timeout=timeout,
+            # pythonw.exe 没有控制台，子进程继承不到有效标准流句柄。
+            # 实测：不显式给 stdin，pytest 会卡住不返回，整轮超时。
+            stdin=subprocess.DEVNULL,
         )
         return result.returncode, (result.stdout + result.stderr).strip()
     except subprocess.TimeoutExpired:

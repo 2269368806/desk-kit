@@ -89,7 +89,17 @@ def _windows_listeners() -> list[tuple[str, int, int]]:
 
 
 def _windows_process_name(pid: int) -> str:
-    """查进程名。用 tasklist 而不是 OpenProcess，免管理员权限也能拿到。"""
+    """查进程名。用 tasklist 而不是 OpenProcess，免管理员权限也能拿到。
+
+    tasklist 找不到进程时不是报错退出，而是打印一行提示（"信息: 没有运行的
+    任务匹配指定标准"）。早先靠 line.startswith("INFO:") 判断，只在英文
+    系统上成立。实测在 pythonw 无控制台环境下，中文提示的编码会坏掉，
+    于是那段乱码被当成进程名返回，输出里就出现一坨垃圾。
+
+    所以不再猜提示文本长什么样，而是校验结果本身像不像进程名：
+    tasklist 的 CSV 第一列是带引号的 exe 名，例如 "chrome.exe"。
+    不是这个形状就当作没查到。
+    """
     if pid <= 0:
         return ""
     try:
@@ -97,13 +107,21 @@ def _windows_process_name(pid: int) -> str:
             ["tasklist", "/FI", f"PID eq {pid}", "/FO", "CSV", "/NH"],
             capture_output=True, text=True, timeout=5,
             encoding="utf-8", errors="replace",
+            # 无控制台环境下（pythonw / 计划任务）不给 stdin 会挂住
+            stdin=subprocess.DEVNULL,
         )
     except (OSError, subprocess.SubprocessError):
         return ""
+
     line = result.stdout.strip()
-    if not line or line.startswith("INFO:"):
+    if not line:
         return ""
-    first = line.split(",")[0].strip('"')
+    first = line.split(",")[0].strip().strip('"')
+    # 合法形状：非空、不含空白和逗号、带扩展名的可执行名
+    if not first or "," in first or any(ch.isspace() for ch in first):
+        return ""
+    if "." not in first:
+        return ""
     return first
 
 
@@ -181,6 +199,7 @@ def _macos_listeners() -> list[tuple[str, int, int]]:
             [lsof, "-nP", "-iTCP", "-sTCP:LISTEN", "-F", "pn"],
             capture_output=True, text=True, timeout=10,
             encoding="utf-8", errors="replace",
+            stdin=subprocess.DEVNULL,
         )
     except (OSError, subprocess.SubprocessError):
         return []

@@ -186,7 +186,12 @@ def find_internal_work() -> tuple[list, str]:
     found = taskmod.collect(REPO)
     fixable = [t for t in found if t.kind in FIXABLE_KINDS]
     if not fixable:
-        return [], f"池子里 {len(found)} 条，其中 0 条能自动修"
+        if found:
+            blocked = sorted({t.kind for t in found})
+            # 有活但都修不了，和「没有活」是两件事，必须分开说。
+            # 混成一个「无事可做」会让巡检看起来一直健康，其实已经停摆了。
+            return [], f"池子里 {len(found)} 条，但都属于 {'、'.join(blocked)}，机器修不了"
+        return [], "池子是空的"
     return fixable, f"池子里 {len(found)} 条，其中 {len(fixable)} 条能自动修"
 
 

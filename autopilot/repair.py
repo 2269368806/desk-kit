@@ -204,12 +204,66 @@ def fix_api_guard(repo: Path, task: Task) -> Result:
     return Result(True, message, [f"tests/test_{leaf}_api.py"])
 
 
+def fix_coverage_gap(repo: Path, task: Task) -> Result:
+    """给覆盖率缺口补失败路径测试。
+
+    思路：缺口绝大多数不是「函数没被调用」，而是「调用了但没走到失败路径」。
+    生成器扫函数体里的 except 块，用一个会抛那种异常的桩把依赖换掉，
+    再调一遍函数，断言失败分支返回的东西是对的。
+
+    做完还要复查：覆盖率真的涨了才算成。没涨就是白加一堆测试，
+    那还不如不加 —— 空测试会让后来的人误以为这块测过了。
+    """
+    import test_gen
+
+    relative = str(task.meta.get("module_file", ""))
+    if not relative:
+        return Result(False, "任务里没有模块路径", [])
+
+    before = _coverage_pct(repo, relative)
+    ok, message = test_gen.write_test(repo, relative)
+    if not ok:
+        return Result(False, message, [])
+
+    after = _coverage_pct(repo, relative)
+    if after <= before:
+        # 加了测试但覆盖没动，说明这批测试没打到点上，撤掉
+        leaf = relative.split("/")[-1].removesuffix(".py")
+        generated = repo / "tests" / f"test_{leaf}_failpaths.py"
+        generated.unlink(missing_ok=True)
+        return Result(False, f"加了测试但覆盖率没涨（{before}% → {after}%），已撤掉", [])
+
+    leaf = relative.split("/")[-1].removesuffix(".py")
+    return Result(True, f"{relative} 覆盖率 {before}% → {after}%",
+                  [f"tests/test_{leaf}_failpaths.py"])
+
+
+def _coverage_pct(repo: Path, relative: str) -> float:
+    """读某个模块当前的覆盖率。读不到返回 -1。"""
+    import re
+
+    out = ""
+    for cmd in (
+        [sys.executable, "-m", "pytest", "tests", "-q",
+         "--cov=desk_kit", "--cov-report=term"],
+    ):
+        code, out = _run(cmd, repo, timeout=900)
+        if code in (0, 1):
+            break
+
+    leaf = relative.split("/")[-1]
+    pattern = re.compile(rf"{re.escape(leaf)}\s+\d+\s+\d+\s+.*?(\d+)%")
+    match = pattern.search(out)
+    return float(match.group(1)) if match else -1.0
+
+
 FIXERS = {
     "stale-noqa": fix_stale_noqa,
     "version-drift": fix_version_drift,
     "changelog-missing": fix_changelog_missing,
     "doc-gap": fix_doc_gap,
     "api-guard": fix_api_guard,
+    "coverage-gap": fix_coverage_gap,
 }
 
 

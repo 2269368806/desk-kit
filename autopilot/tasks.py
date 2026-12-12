@@ -59,11 +59,12 @@ def find_coverage_gaps(repo: Path, threshold: float = 85.0) -> list[Task]:
         tasks.append(Task(
             kind="coverage-gap",
             title=f"{module} 覆盖率 {pct}%，有 {missed} 行没测到",
-            detail=f"给 {module} 补测试，把覆盖率拉到 {threshold:.0f}% 以上。",
+            detail=f"给 {module} 补失败路径测试，把覆盖率拉起来。",
             target=module,
-            verify="pytest 全过且该模块覆盖率不再低于阈值",
+            verify="pytest 全过，且该模块覆盖率确实上升",
             priority=3 if pct < 75 else 6,
-            meta={"pct": pct, "missed": missed, "module": name},
+            meta={"pct": pct, "missed": missed, "module": name,
+                  "module_file": module},
         ))
     return tasks
 

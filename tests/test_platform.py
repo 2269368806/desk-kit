@@ -39,8 +39,12 @@ def test_split_windows_vs_posix(monkeypatch: pytest.MonkeyPatch) -> None:
     assert plat._split("/a:/b") == ["/a", "/b"]
 
 
-def test_split_strips_quotes_and_blanks() -> None:
-    assert plat._split('"/a";;"/b c"') == ["/a", "/b c"]
+@pytest.mark.parametrize(("system", "sep"), [("Windows", ";"), ("Linux", ":"), ("Darwin", ":")])
+def test_split_strips_quotes_and_blanks(
+    monkeypatch: pytest.MonkeyPatch, system: str, sep: str,
+) -> None:
+    monkeypatch.setattr(plat, "SYSTEM", system)
+    assert plat._split(f'"/a"{sep}{sep}"/b c"') == ["/a", "/b c"]
 
 
 def test_path_entries_process(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -87,10 +91,25 @@ def test_path_from_shell_rc_missing_file(tmp_path: Path) -> None:
 
 
 @pytest.mark.skipif(plat.SYSTEM != "Windows", reason="只在 Windows 上读注册表")
-def test_windows_persistent_path_user() -> None:
+def test_windows_persistent_path_user(monkeypatch: pytest.MonkeyPatch) -> None:
+    import winreg
+    from contextlib import nullcontext
+
+    # 用户可能没有配置单独的 PATH，测试使用固定数据。
+    def open_key(hive: int, sub: str) -> nullcontext[str]:
+        assert hive == winreg.HKEY_CURRENT_USER
+        assert sub == "Environment"
+        return nullcontext("user-env")
+
+    def read_value(key: str, name: str) -> tuple[str, int]:
+        assert (key, name) == ("user-env", "Path")
+        return r"C:\tools;D:\bin", winreg.REG_SZ
+
+    monkeypatch.setattr(winreg, "OpenKey", open_key)
+    monkeypatch.setattr(winreg, "QueryValueEx", read_value)
     entries, label = plat._windows_persistent_path("user")
     assert label == "用户级"
-    assert isinstance(entries, list)
+    assert entries == [r"C:\tools", r"D:\bin"]
 
 
 # ---------------------------------------------------------------- 端口枚举

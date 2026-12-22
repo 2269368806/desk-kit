@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import sys
 from pathlib import Path
 
 from desk_kit import EXIT_ERROR, EXIT_OK
@@ -142,6 +143,8 @@ def _write_persistent(scope: str, kept: list[str]) -> tuple[bool, str]:
 
 
 def _write_windows_registry(scope: str, kept: list[str]) -> tuple[bool, str]:
+    if sys.platform != "win32":
+        return False, "没有 winreg，不是 Windows"
     try:
         import winreg
     except ImportError:

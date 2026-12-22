@@ -11,6 +11,7 @@ import os
 import platform
 import shutil
 import subprocess
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -37,6 +38,8 @@ class Listener:
 # --------------------------------------------------------------------------
 
 def _windows_listeners() -> list[tuple[str, int, int]]:
+    if sys.platform != "win32":
+        return []
     import ctypes
     from ctypes import wintypes
 
@@ -287,6 +290,8 @@ def _split(raw: str) -> list[str]:
 
 
 def _windows_persistent_path(scope: str) -> tuple[list[str], str]:
+    if sys.platform != "win32":
+        return [], "读不到注册表"
     try:
         import winreg
     except ImportError:
